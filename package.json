@@ -1,0 +1,15 @@
+{
+  "private": true,
+  "devDependencies": {
+    "@commitlint/cli": "^19",
+    "@commitlint/config-conventional": "^19",
+    "@semantic-release/changelog": "^6",
+    "@semantic-release/exec": "^6",
+    "@semantic-release/git": "^10",
+    "husky": "^9",
+    "semantic-release": "^24"
+  },
+  "scripts": {
+    "prepare": "husky"
+  }
+}
