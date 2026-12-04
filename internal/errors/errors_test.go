@@ -62,3 +62,10 @@ func TestUserCancelledError(t *testing.T) {
 		}
 	})
 }
+
+func TestSilentError(t *testing.T) {
+	e := NewSilentError()
+	if !e.Silent || e.ExitCode != 1 {
+		t.Errorf("unexpected silent error: %+v", e)
+	}
+}

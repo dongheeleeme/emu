@@ -2,21 +2,8 @@
 
 package exec
 
-import (
-	"fmt"
-	goexec "os/exec"
-	"syscall"
-)
+import "syscall"
 
-func SpawnDetached(cmd string, args []string) error {
-	c := goexec.Command(cmd, args...)
-	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	c.Stdin = nil
-	c.Stdout = nil
-	c.Stderr = nil
-	if err := c.Start(); err != nil {
-		return fmt.Errorf("failed to spawn %s: %w", cmd, err)
-	}
-	go func() { _ = c.Wait() }()
-	return nil
+func detachAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{Setsid: true}
 }

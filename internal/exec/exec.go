@@ -116,4 +116,38 @@ func runCmd(cmd []string, stdin string, opts RunOptions) (RunResult, error) {
 	return result, nil
 }
 
-// SpawnDetached is implemented in spawn_unix.go and spawn_windows.go
+// SpawnDetached starts cmd in its own session, redirecting stdout/stderr to
+// logPath (when non-empty) so launch failures can be diagnosed. The returned
+// channel receives the process exit result (nil for a clean exit) once it ends
+// and is then closed; the process keeps running after emu itself exits.
+func SpawnDetached(cmd string, args []string, logPath string) (<-chan error, error) {
+	c := goexec.Command(cmd, args...)
+	c.SysProcAttr = detachAttr()
+	c.Stdin = nil
+
+	var logFile *os.File
+	if logPath != "" {
+		if f, err := os.Create(logPath); err == nil {
+			logFile = f
+			c.Stdout = f
+			c.Stderr = f
+		}
+	}
+
+	if err := c.Start(); err != nil {
+		if logFile != nil {
+			logFile.Close()
+		}
+		return nil, cliErrors.NewCliError("Failed to spawn %s: %s", cmd, err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- c.Wait()
+		if logFile != nil {
+			logFile.Close()
+		}
+		close(done)
+	}()
+	return done, nil
+}

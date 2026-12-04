@@ -3,12 +3,14 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
+	cliErrors "github.com/stringdong/emu/internal/errors"
 	"github.com/stringdong/emu/internal/exec"
 	"github.com/stringdong/emu/internal/sdk"
 )
@@ -58,18 +60,39 @@ func checkEmulator() checkResult {
 	return checkResult{"Emulator", "pass", "found", ""}
 }
 
+// minCmdlineToolsMajor is the first command-line tools release that understands
+// current SDK repository metadata and device profiles.
+const minCmdlineToolsMajor = 10
+
+// outdatedToolsDetail describes why the given tool binary is too old, or "" if it's fine.
+func outdatedToolsDetail(p string) string {
+	if strings.Contains(filepath.ToSlash(p), "/tools/bin/") {
+		return "legacy tools/bin (deprecated)"
+	}
+	if rev := sdk.CmdlineToolsRevision(p); rev != "" && sdk.MajorVersion(rev) < minCmdlineToolsMajor {
+		return fmt.Sprintf("outdated (v%s)", rev)
+	}
+	return ""
+}
+
 func checkAvdManager() checkResult {
-	_, err := sdk.GetAvdManagerBin()
+	path, err := sdk.GetAvdManagerBin()
 	if err != nil {
 		return checkResult{"Command-line tools (avdmanager)", "fail", "not found", "Install cmdline-tools: sdkmanager \"cmdline-tools;latest\""}
+	}
+	if detail := outdatedToolsDetail(path); detail != "" {
+		return checkResult{"Command-line tools (avdmanager)", "warn", detail, "Old avdmanager can't read newer system images/device profiles (affects `emu create`). Update: Android Studio → SDK Manager → SDK Tools → Command-line Tools (latest)"}
 	}
 	return checkResult{"Command-line tools (avdmanager)", "pass", "found", ""}
 }
 
 func checkSdkManager() checkResult {
-	_, err := sdk.GetSdkManagerBin()
+	path, err := sdk.GetSdkManagerBin()
 	if err != nil {
 		return checkResult{"Command-line tools (sdkmanager)", "fail", "not found", "Install cmdline-tools: sdkmanager \"cmdline-tools;latest\""}
+	}
+	if detail := outdatedToolsDetail(path); detail != "" {
+		return checkResult{"Command-line tools (sdkmanager)", "warn", detail, "Update the Command-line Tools (latest) package"}
 	}
 	return checkResult{"Command-line tools (sdkmanager)", "pass", "found", ""}
 }
@@ -163,7 +186,8 @@ func checkAdbConnectivity() checkResult {
 	return checkResult{"ADB connectivity", "pass", fmt.Sprintf("%d device(s) connected", len(devices)), ""}
 }
 
-func printResults(results []checkResult) {
+// printResults prints the report and returns the number of failed checks.
+func printResults(results []checkResult) int {
 	failCount, warnCount := 0, 0
 	dim := color.New(color.Faint)
 
@@ -213,9 +237,16 @@ func printResults(results []checkResult) {
 		if warnCount > 0 {
 			parts = append(parts, fmt.Sprintf("%d warning(s)", warnCount))
 		}
-		color.New(color.Bold, color.FgRed).Printf("  [FAIL] %s found. Fix the items above to use emu.\n", strings.Join(parts, ", "))
+		c := color.New(color.Bold, color.FgYellow)
+		note := "Review the items above."
+		if failCount > 0 {
+			c = color.New(color.Bold, color.FgRed)
+			note = "Fix the items above to use emu."
+		}
+		c.Printf("  [%s] %s found. %s\n", map[bool]string{true: "FAIL", false: "!"}[failCount > 0], strings.Join(parts, ", "), note)
 	}
 	fmt.Println()
+	return failCount
 }
 
 func newDoctorCmd() *cobra.Command {
@@ -225,8 +256,7 @@ func newDoctorCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fmt.Println()
-			color.New(color.Bold, color.FgCyan).Print("emu doctor")
-			color.New(color.Faint).Println(" — binary mode")
+			color.New(color.Bold, color.FgCyan).Println("emu doctor")
 			color.New(color.Faint).Println("  Checking your environment...")
 			fmt.Println()
 
@@ -242,7 +272,9 @@ func newDoctorCmd() *cobra.Command {
 				checkAdbConnectivity(),
 			}
 
-			printResults(results)
+			if printResults(results) > 0 {
+				return cliErrors.NewSilentError()
+			}
 			return nil
 		},
 	}

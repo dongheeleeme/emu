@@ -21,7 +21,9 @@ Killed: com.example.myapp
 - **ANDROID_HOME 자동 탐지** — 환경변수 미설정 시 기본 경로 폴백
 - **파괴적 명령어 안전장치** — `wipe`, `clear`, `uninstall` 등은 확인 프롬프트 필수
 - **컬러 로그 스트리밍** — 레벨별 색상 구분으로 logcat을 보기 쉽게 표시
-- **셸 자동완성** — bash, zsh, fish 지원
+- **동적 셸 자동완성** — bash, zsh, fish, PowerShell 지원. AVD 이름, 시리얼, 패키지명을 자동완성
+- **준비 완료까지 대기** — `start`/`restart`/`cold`/`wipe`는 부팅이 끝나면, `stop`은 완전히 종료되면 반환
+- **스크립트 친화적** — 모든 실패(다중 디바이스 부분 실패 포함)에 0이 아닌 종료 코드, 확인 프롬프트용 `--yes`, 터미널이 없을 때 명확한 에러
 
 ## 요구사항
 
@@ -164,14 +166,14 @@ emu toggle <subcommand> [options]
 | 명령어           | 설명                                          | 다중 선택 |
 | ---------------- | --------------------------------------------- | :-------: |
 | `create`         | 대화형 위저드로 AVD 생성                       |     —     |
-| `delete [NAME]`  | AVD 삭제 (실행 중이면 자동 종료 후 삭제)       |    ✅     |
+| `delete [NAME…]` | AVD 삭제 (실행 중이면 자동 종료, `-y`로 확인 생략) |  ✅   |
 | `list`           | AVD 목록 + 실행 상태 표시                      |     —     |
-| `start [NAME]`   | 에뮬레이터 시작                                |    ✅     |
-| `stop [NAME]`    | 에뮬레이터 종료                                |    ✅     |
+| `start [NAME…]`  | 에뮬레이터 시작 후 부팅 완료까지 대기 (`--no-wait`으로 생략) | ✅ |
+| `stop [NAME\|SERIAL…]` | 에뮬레이터 종료 후 완전 종료까지 대기    |    ✅     |
 | `stop --all`     | 전체 에뮬레이터 종료                           |    ✅     |
-| `restart [NAME]` | 에뮬레이터 재시작 (stop → start)               |    ✅     |
-| `cold [NAME]`    | 콜드 부팅 (스냅샷 무시)                        |    ✅     |
-| `wipe [NAME]`    | 사용자 데이터 초기화 후 시작                   |    ✅     |
+| `restart [NAME\|SERIAL…]` | 에뮬레이터 재시작 (stop → start)      |    ✅     |
+| `cold [NAME…]`   | 콜드 부팅 (스냅샷 무시)                        |    ✅     |
+| `wipe [NAME…]`   | 사용자 데이터 초기화 후 시작 (`-y`로 확인 생략) |    ✅     |
 | `screenshot`     | 스크린샷 캡처                                  |    ✅     |
 | `install <APK>`  | APK 설치                                       |    ✅     |
 
@@ -205,6 +207,9 @@ emu toggle <subcommand> [options]
 | `log [PKG] --level E`   | 특정 레벨 이상만 필터 (V/D/I/W/E/F)     |
 | `log [PKG] --tag MyTag` | 특정 태그만 필터                         |
 | `log --crash`           | 마지막 크래시 로그만 출력 (dump & exit)  |
+| `log [PKG] --raw`       | `Authorization`/토큰 마스킹 해제 (기본은 마스킹) |
+
+`log`는 앱이 재시작되어도 새 프로세스에 다시 연결하며, 앱이 아직 실행 중이 아니면 실행될 때까지 대기합니다.
 
 ## 퀵 토글
 
@@ -312,22 +317,25 @@ emu app grant camera
 emu app revoke location com.example.myapp
 
 # 셸 자동완성 설치 (zsh)
-emu completion zsh >> ~/.zshrc
+echo 'source <(emu completion zsh)' >> ~/.zshrc
 ```
 
 ## 셸 자동완성
 
-bash, zsh, fish 셸 자동완성을 지원합니다.
+자동완성은 동적으로 동작합니다. `<TAB>`을 누르면 AVD 이름, 실행 중인 에뮬레이터 시리얼(`-s <TAB>`), 설치된 패키지명을 조회해 보여줍니다.
 
 ```bash
-# Bash
-emu completion bash >> ~/.bashrc
+# Bash (bash-completion 패키지 필요)
+echo 'source <(emu completion bash)' >> ~/.bashrc
 
-# Zsh
-emu completion zsh >> ~/.zshrc
+# Zsh (compinit 이후)
+echo 'source <(emu completion zsh)' >> ~/.zshrc
 
 # Fish
 emu completion fish > ~/.config/fish/completions/emu.fish
+
+# PowerShell
+emu completion powershell | Out-String | Invoke-Expression
 ```
 
 ## 권한 단축어
@@ -354,7 +362,26 @@ emu completion fish > ~/.config/fish/completions/emu.fish
 
 ```
 --serial, -s    특정 에뮬레이터 시리얼 지정 (프롬프트 생략)
+--yes, -y       확인 프롬프트 생략 (wipe, delete, app clear/clear-restart/uninstall)
+--no-wait       부팅 완료를 기다리지 않음 (start, restart, cold, wipe)
 --help          명령어별 도움말
+```
+
+터미널이 없는 환경(CI, 파이프)에서 선택이나 확인이 필요하면 멈춰 있지 않고 원인을 설명하는 에러로 즉시 실패합니다.
+
+## 테스트
+
+```bash
+make test        # 단위 테스트 + 하네스 e2e 테스트 (에뮬레이터 불필요)
+make test-e2e    # e2e 테스트만 실행
+```
+
+e2e 테스트(`e2e/`)는 실제 `emu` 바이너리를 빌드해 상태를 가진 **가짜 Android SDK**(셸 스크립트 `adb`/`emulator`/`avdmanager`)에 대해 실행합니다. 느린 부팅, 느린 종료, 에뮬레이터 크래시, 실패하는 디바이스를 시뮬레이션하므로 하드웨어 없이 핵심 경로(start/stop/restart 대기, 종료 코드, 확인 프롬프트, 포그라운드 감지, 로그 마스킹, 자동완성, doctor)를 검증합니다. Windows에서는 건너뜁니다.
+
+실제 에뮬레이터로도 스모크 테스트하려면:
+
+```bash
+EMU_E2E_REAL=1 EMU_E2E_AVD=<AVD 이름> make test-e2e-real
 ```
 
 ## 프로젝트 구조
@@ -366,13 +393,14 @@ emu completion fish > ~/.config/fish/completions/emu.fish
 │   ├── create.go, delete.go, list.go, start.go, stop.go
 │   ├── restart.go, cold.go, wipe.go
 │   ├── screenshot.go, install.go, log.go, doctor.go
-│   ├── completion.go        ← 셸 자동완성 스크립트
+│   ├── completion.go, complete.go ← 셸 자동완성 스크립트 + 동적 완성기
 │   ├── app/
 │   │   ├── app.go           ← 앱 서브커맨드
 │   │   ├── helpers.go       ← 앱 관리 헬퍼
 │   │   └── permissions.go   ← 권한 단축어 맵
 │   └── toggle/
 │       └── toggle.go, layoutbounds.go
+├── e2e/                     ← E2E 테스트 (실제 바이너리 + 가짜 SDK)
 └── internal/
     ├── errors/errors.go     ← CliError, UserCancelledError
     ├── types/types.go       ← 공용 타입 정의

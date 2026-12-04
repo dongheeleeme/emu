@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -145,4 +146,24 @@ func TestDeviceProfileSorting(t *testing.T) {
 			t.Errorf("expected empty, got %v", result)
 		}
 	})
+}
+
+func TestCleanAvdManagerOutput(t *testing.T) {
+	in := "Loading local repository...   [=========    ] 25%\nFetch remote repository...\nWarning: unexpected element (uri:\"\", local:\"abis\")\nError: No device found matching --device pixel_6.\nnull\n"
+	if got := cleanAvdManagerOutput(in); got != "Error: No device found matching --device pixel_6." {
+		t.Errorf("got %q", got)
+	}
+	if got := cleanAvdManagerOutput("\n\n"); got != "(no details from avdmanager)" {
+		t.Errorf("empty: %q", got)
+	}
+}
+
+func TestSuggestProfiles(t *testing.T) {
+	profiles := []string{"pixel_9", "pixel_8_pro", "Nexus 5", "pixel_tablet"}
+	if got := suggestProfiles(profiles, "Pixel9"); !strings.Contains(got, "pixel_9") {
+		t.Errorf("expected pixel_9 suggestion, got %q", got)
+	}
+	if got := suggestProfiles(profiles, "zzz"); !strings.Contains(got, "Examples:") {
+		t.Errorf("expected examples fallback, got %q", got)
+	}
 }

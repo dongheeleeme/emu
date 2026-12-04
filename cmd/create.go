@@ -125,9 +125,54 @@ func listDeviceProfiles() ([]string, error) {
 	return append(pixelDevices, otherDevices...), nil
 }
 
+func containsString(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func suggestProfiles(profiles []string, want string) string {
+	needle := strings.ToLower(strings.ReplaceAll(want, "_", ""))
+	var similar []string
+	for _, p := range profiles {
+		if strings.Contains(strings.ToLower(strings.ReplaceAll(p, "_", "")), needle) || strings.Contains(needle, strings.ToLower(strings.ReplaceAll(p, "_", ""))) {
+			similar = append(similar, p)
+		}
+	}
+	if len(similar) > 0 {
+		return "\nDid you mean: " + strings.Join(similar, ", ")
+	}
+	if len(profiles) > 8 {
+		profiles = profiles[:8]
+	}
+	return "\nExamples: " + strings.Join(profiles, ", ")
+}
+
+// cleanAvdManagerOutput drops avdmanager's progress bars and XML-version
+// warnings so the actual error is visible.
+func cleanAvdManagerOutput(out string) string {
+	var kept []string
+	for _, line := range strings.Split(out, "\n") {
+		l := strings.TrimSpace(line)
+		if l == "" || l == "null" || strings.Contains(l, "[====") || strings.Contains(l, "[    ") ||
+			strings.HasPrefix(l, "Loading local repository") || strings.HasPrefix(l, "Fetch remote repository") ||
+			strings.HasPrefix(l, "Warning: unexpected element") || strings.HasPrefix(l, "Warning: This version only understands SDK XML") {
+			continue
+		}
+		kept = append(kept, l)
+	}
+	if len(kept) == 0 {
+		return "(no details from avdmanager)"
+	}
+	return strings.Join(kept, "\n")
+}
+
 func newCreateCmd() *cobra.Command {
 	var nameFlag, imageFlag, deviceFlag string
-	var forceFlag, noStart bool
+	var forceFlag, noStart, startFlag bool
 
 	cmd := &cobra.Command{
 		Use:   "create",
@@ -197,6 +242,12 @@ func newCreateCmd() *cobra.Command {
 			var selectedDevice string
 			if deviceFlag != "" {
 				selectedDevice = deviceFlag
+				// Fail early with suggestions instead of after avdmanager's slow repository fetch.
+				if profiles, err := listDeviceProfiles(); err == nil && len(profiles) > 0 {
+					if !containsString(profiles, deviceFlag) {
+						return cliErrors.NewCliError("Unknown device profile '%s'.%s", deviceFlag, suggestProfiles(profiles, deviceFlag))
+					}
+				}
 			} else {
 				color.New(color.Faint).Println("\nLoading device profiles...")
 				devices, err := listDeviceProfiles()
@@ -263,7 +314,8 @@ func newCreateCmd() *cobra.Command {
 			fmt.Printf("  ABI:     %s\n", cyan.Sprint(selectedImage.ABI))
 			fmt.Println()
 
-			if nameFlag == "" || imageFlag == "" {
+			nonInteractive := nameFlag != "" && imageFlag != "" && deviceFlag != ""
+			if !nonInteractive {
 				proceed, err := prompt.PromptConfirm("Create this AVD?")
 				if err != nil {
 					return err
@@ -291,20 +343,25 @@ func newCreateCmd() *cobra.Command {
 				return err
 			}
 			if createResult.ReturnCode != 0 {
-				return cliErrors.NewCliError("avdmanager create avd failed (exit %d):\n%s", createResult.ReturnCode, strings.TrimSpace(createResult.Stdout+"\n"+createResult.Stderr))
+				return cliErrors.NewCliError("avdmanager create avd failed (exit %d):\n%s", createResult.ReturnCode, cleanAvdManagerOutput(createResult.Stdout+"\n"+createResult.Stderr))
 			}
 
 			color.New(color.Bold, color.FgGreen).Printf("[ok] AVD '%s' created successfully!\n", avdName)
 
 			// --- Optionally start ---
-			if !noStart {
-				shouldStart, err := prompt.PromptConfirm("Start emulator now?")
+			if noStart {
+				return nil
+			}
+			shouldStart := startFlag
+			if !shouldStart && !nonInteractive {
+				var err error
+				shouldStart, err = prompt.PromptConfirm("Start emulator now?")
 				if err != nil {
 					return err
 				}
-				if shouldStart {
-					return device.StartEmulator(avdName, nil)
-				}
+			}
+			if shouldStart {
+				return device.StartEmulator(avdName, nil)
 			}
 
 			return nil
@@ -316,6 +373,7 @@ func newCreateCmd() *cobra.Command {
 	cmd.Flags().StringVar(&deviceFlag, "device", "", "device profile (skip device prompt)")
 	cmd.Flags().BoolVar(&forceFlag, "force", false, "overwrite existing AVD without asking")
 	cmd.Flags().BoolVar(&noStart, "no-start", false, "do not offer to start emulator after creation")
+	cmd.Flags().BoolVar(&startFlag, "start", false, "start the emulator after creation without asking (default when --name, --image and --device are all given: don't start)")
 
 	return cmd
 }

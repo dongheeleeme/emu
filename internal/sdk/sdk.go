@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 
 	cliErrors "github.com/stringdong/emu/internal/errors"
@@ -199,4 +200,31 @@ func GetHostAbi() string {
 		return "arm64-v8a"
 	}
 	return "x86_64"
+}
+
+// CmdlineToolsRevision returns the Pkg.Revision of the command-line tools that
+// own binPath (<sdk>/cmdline-tools/<ver>/bin/<tool>), or "" when unknown
+// (e.g. the legacy <sdk>/tools/bin layout has no such file).
+func CmdlineToolsRevision(binPath string) string {
+	props := filepath.Join(filepath.Dir(filepath.Dir(binPath)), "source.properties")
+	data, err := os.ReadFile(props)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "Pkg.Revision="); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// MajorVersion parses the leading integer of a revision such as "7.0" or "12.0.1".
+func MajorVersion(rev string) int {
+	major, _, _ := strings.Cut(rev, ".")
+	n, err := strconv.Atoi(major)
+	if err != nil {
+		return 0
+	}
+	return n
 }
