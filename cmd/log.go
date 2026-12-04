@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	goexec "os/exec"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
@@ -78,6 +80,137 @@ func buildFilterArgs(level, tag string) []string {
 	return nil
 }
 
+// jwtRe catches bare JWTs wherever they appear (URLs, JSON bodies, custom headers).
+var jwtRe = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
+
+var secretPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)((?:proxy-)?authorization\s*[:=]\s*(?:bearer|basic|token)\s+)[^\s"']+`),
+	regexp.MustCompile(`(?i)((?:access|refresh|id|auth|api)[_-]?(?:token|key)["']?\s*[:=]\s*["']?)[^\s"',&}]+`),
+	regexp.MustCompile(`(?i)(password["']?\s*[:=]\s*["']?)[^\s"',&}]+`),
+}
+
+// redactSecrets masks credentials that commonly leak into debug logs
+// (e.g. OkHttp header logging). Disable with --raw.
+func redactSecrets(line string) string {
+	for _, re := range secretPatterns {
+		line = re.ReplaceAllString(line, "${1}***")
+	}
+	return jwtRe.ReplaceAllString(line, "***")
+}
+
+func pidOf(adb, serial, pkg string) string {
+	r, err := exec.Run([]string{adb, "-s", serial, "shell", "pidof", pkg}, exec.WithTimeout(5000))
+	if err != nil || r.ReturnCode != 0 {
+		return ""
+	}
+	fields := strings.Fields(r.Stdout)
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
+}
+
+// waitForPid blocks until the package has a running process or ctx is done.
+func waitForPid(ctx context.Context, adb, serial, pkg string) string {
+	for ctx.Err() == nil {
+		if pid := pidOf(adb, serial, pkg); pid != "" {
+			return pid
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
+	}
+	return ""
+}
+
+// streamLogs follows the app's logcat across process restarts: the stream is
+// bound to a PID, so when the app is restarted (or dies and is relaunched) it
+// reattaches to the new process instead of going silent.
+func streamLogs(serial, adb, pkg string, filterArgs []string, redact bool) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	dim := color.New(color.Faint)
+	pid := pidOf(adb, serial, pkg)
+	if pid == "" {
+		dim.Printf("%s is not running — waiting for it to start (Ctrl+C to stop)...\n", pkg)
+		if pid = waitForPid(ctx, adb, serial, pkg); pid == "" {
+			return nil
+		}
+	}
+
+	for ctx.Err() == nil {
+		fmt.Printf("%s%s\n\n", color.New(color.Bold, color.FgGreen).Sprintf("Streaming logs for %s", pkg), dim.Sprintf(" (PID: %s) — Ctrl+C to stop", pid))
+
+		runCtx, cancelRun := context.WithCancel(ctx)
+		changed := make(chan struct{}, 1)
+		go func(current string) {
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-time.After(time.Second):
+				}
+				if pidOf(adb, serial, pkg) != current {
+					changed <- struct{}{}
+					cancelRun()
+					return
+				}
+			}
+		}(pid)
+
+		logcatArgs := append([]string{"-s", serial, "logcat", "-v", "threadtime", "--pid=" + pid}, filterArgs...)
+		child := goexec.CommandContext(runCtx, adb, logcatArgs...)
+		child.Stderr = os.Stderr
+		stdout, err := child.StdoutPipe()
+		if err != nil {
+			cancelRun()
+			return err
+		}
+		if err := child.Start(); err != nil {
+			cancelRun()
+			return err
+		}
+
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024) // very long lines must not end the stream
+		lastLevel := "D"
+		for scanner.Scan() {
+			line := scanner.Text()
+			if redact {
+				line = redactSecrets(line)
+			}
+			formatted, lvl := formatLogLine(line, lastLevel)
+			lastLevel = lvl
+			fmt.Println(formatted)
+		}
+		_ = child.Wait()
+		cancelRun()
+
+		if ctx.Err() != nil {
+			return nil
+		}
+		select {
+		case <-changed:
+		default:
+			return cliErrors.NewCliError("adb logcat ended unexpectedly (device disconnected?).")
+		}
+
+		fmt.Println()
+		if next := pidOf(adb, serial, pkg); next != "" {
+			dim.Printf("%s restarted — reattaching.\n", pkg)
+			pid = next
+			continue
+		}
+		dim.Printf("%s exited — waiting for it to start again (Ctrl+C to stop)...\n", pkg)
+		if pid = waitForPid(ctx, adb, serial, pkg); pid == "" {
+			return nil
+		}
+	}
+	return nil
+}
+
 func newLogCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "log [package]",
@@ -88,6 +221,7 @@ func newLogCmd() *cobra.Command {
 			tagFlag, _ := cmd.Flags().GetString("tag")
 			serialFlag, _ := cmd.Flags().GetString("serial")
 			crashFlag, _ := cmd.Flags().GetBool("crash")
+			rawFlag, _ := cmd.Flags().GetBool("raw")
 
 			if levelFlag != "" {
 				upper := strings.ToUpper(levelFlag)
@@ -126,6 +260,9 @@ func newLogCmd() *cobra.Command {
 				fmt.Println()
 				lastLevel := "E"
 				for _, line := range strings.Split(output, "\n") {
+					if !rawFlag {
+						line = redactSecrets(line)
+					}
 					formatted, lvl := formatLogLine(line, lastLevel)
 					lastLevel = lvl
 					fmt.Println(formatted)
@@ -146,53 +283,19 @@ func newLogCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			pidResult, err := exec.Run([]string{adb, "-s", serial, "shell", "pidof", resolvedPkg}, exec.WithTimeout(5000))
-			if err != nil {
-				return err
-			}
-			pid := strings.TrimSpace(pidResult.Stdout)
-			if pidResult.ReturnCode != 0 || pid == "" {
-				return cliErrors.NewCliError("App '%s' is not running. Start the app first with: emu app start %s", resolvedPkg, resolvedPkg)
+			if !app.PackageInstalled(serial, resolvedPkg) {
+				return cliErrors.NewCliError("Package '%s' is not installed on %s.", resolvedPkg, serial)
 			}
 
 			filterArgs := buildFilterArgs(levelFlag, tagFlag)
-			logcatArgs := []string{"-s", serial, "logcat", "-v", "threadtime", fmt.Sprintf("--pid=%s", pid)}
-			logcatArgs = append(logcatArgs, filterArgs...)
-
-			fmt.Printf("%s%s\n\n", color.New(color.Bold, color.FgGreen).Sprintf("Streaming logs for %s", resolvedPkg), color.New(color.Faint).Sprintf(" (PID: %s) — Ctrl+C to stop", pid))
-
-			child := goexec.Command(adb, logcatArgs...)
-			stdout, err := child.StdoutPipe()
-			if err != nil {
-				return err
-			}
-			child.Stderr = os.Stderr
-			if err := child.Start(); err != nil {
-				return err
-			}
-
-			sigCh := make(chan os.Signal, 1)
-			signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-			go func() {
-				<-sigCh
-				child.Process.Kill()
-			}()
-
-			scanner := bufio.NewScanner(stdout)
-			lastLevel := "D"
-			for scanner.Scan() {
-				formatted, lvl := formatLogLine(scanner.Text(), lastLevel)
-				lastLevel = lvl
-				fmt.Println(formatted)
-			}
-
-			child.Wait()
-			return nil
+			return streamLogs(serial, adb, resolvedPkg, filterArgs, !rawFlag)
 		},
 	}
 	cmd.Flags().StringP("serial", "s", "", "Target emulator serial")
 	cmd.Flags().StringP("level", "l", "", "Minimum log level: V, D, I, W, E, F")
 	cmd.Flags().StringP("tag", "t", "", "Filter by logcat tag")
 	cmd.Flags().Bool("crash", false, "Dump last crash logs and exit")
+	cmd.Flags().Bool("raw", false, "Do not mask credentials (Authorization headers, tokens) in the output")
+	cmd.ValidArgsFunction = app.CompletePackages
 	return cmd
 }

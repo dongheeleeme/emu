@@ -38,5 +38,6 @@ func NewRootCmd() *cobra.Command {
 		newCompletionCmd(),
 	)
 
+	registerSerialCompletion(root)
 	return root
 }

@@ -20,6 +20,9 @@ func main() {
 		}
 		var cliErr *cliErrors.CliError
 		if goerrors.As(err, &cliErr) {
+			if cliErr.Silent {
+				os.Exit(cliErr.ExitCode)
+			}
 			fmt.Fprintf(os.Stderr, "%s %s\n", color.New(color.Bold, color.FgRed).Sprint("Error:"), cliErr.Message)
 			os.Exit(cliErr.ExitCode)
 		}

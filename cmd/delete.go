@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
@@ -16,48 +15,26 @@ import (
 )
 
 func newDeleteCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "delete [name]",
-		Short: "Delete AVD(s). Supports multi-select.",
-		Args:  cobra.MaximumNArgs(1),
+	cmd := &cobra.Command{
+		Use:               "delete [name...]",
+		Short:             "Delete AVD(s). Supports multi-select.",
+		ValidArgsFunction: completeAvdNames,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			avds, err := device.GetAvdNames()
+			names, err := device.ResolveAvds(args, "Delete which AVD(s)?")
 			if err != nil {
 				return err
-			}
-			if len(avds) == 0 {
-				return cliErrors.NewCliError("No AVDs found.")
-			}
-
-			var names []string
-			if len(args) > 0 {
-				name := args[0]
-				found := false
-				for _, a := range avds {
-					if a == name {
-						found = true
-						break
-					}
-				}
-				if !found {
-					return cliErrors.NewCliError("AVD '%s' not found.\nAvailable: %s", name, strings.Join(avds, ", "))
-				}
-				names = []string{name}
-			} else {
-				names, err = device.PromptSelectAvdsMulti(avds, "Delete which AVD(s)?")
-				if err != nil {
-					return err
-				}
 			}
 
 			color.New(color.Bold, color.FgRed).Printf("\n[!] Will permanently delete: %s\n", strings.Join(names, ", "))
-			confirmed, err := prompt.PromptConfirm("Are you sure?")
-			if err != nil {
-				return err
-			}
-			if !confirmed {
-				color.Yellow("Aborted.")
-				return nil
+			if yes, _ := cmd.Flags().GetBool("yes"); !yes {
+				confirmed, err := prompt.PromptConfirm("Are you sure?")
+				if err != nil {
+					return err
+				}
+				if !confirmed {
+					color.Yellow("Aborted.")
+					return nil
+				}
 			}
 
 			avdMgr, err := sdk.GetAvdManagerBin()
@@ -71,8 +48,11 @@ func newDeleteCmd() *cobra.Command {
 			for _, avdName := range names {
 				if serial, running := device.IsAvdRunning(avdName); running {
 					color.Yellow("[!] '%s' is running — stopping first...", avdName)
-					_ = device.StopEmulator(serial)
-					time.Sleep(3 * time.Second)
+					if err := device.StopEmulator(serial); err != nil {
+						failed++
+						fmt.Fprintf(os.Stderr, "%s %v\n", color.New(color.Bold, color.FgRed).Sprint("Error:"), err)
+						continue
+					}
 				}
 
 				color.New(color.Bold, color.FgRed).Printf("Deleting '%s'...\n", avdName)
@@ -102,7 +82,12 @@ func newDeleteCmd() *cobra.Command {
 			if multi {
 				color.New(color.Faint).Printf("\nDone: %d deleted, %d failed.\n", succeeded, failed)
 			}
+			if failed > 0 {
+				return cliErrors.NewSilentError()
+			}
 			return nil
 		},
 	}
+	addYesFlag(cmd)
+	return cmd
 }

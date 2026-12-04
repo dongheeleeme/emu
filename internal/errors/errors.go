@@ -5,6 +5,14 @@ import "fmt"
 type CliError struct {
 	Message  string
 	ExitCode int
+	// Silent means the details were already printed; main only sets the exit code.
+	Silent bool
+}
+
+// NewSilentError returns an error that makes the process exit with code 1
+// without printing anything further (the caller already reported details).
+func NewSilentError() *CliError {
+	return &CliError{ExitCode: 1, Silent: true}
 }
 
 func (e *CliError) Error() string {

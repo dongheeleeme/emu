@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -13,6 +14,8 @@ import (
 	"github.com/stringdong/emu/internal/exec"
 	"github.com/stringdong/emu/internal/sdk"
 )
+
+const pngMagic = "\x89PNG\r\n\x1a\n"
 
 func newScreenshotCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -45,26 +48,19 @@ func newScreenshotCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				devicePath := "/sdcard/emu_screenshot.png"
 				color.New(color.Bold, color.FgCyan).Println("Capturing screenshot...")
 
-				capResult, err := exec.Run([]string{adb, "-s", s, "shell", "screencap", "-p", devicePath}, exec.WithTimeout(15000))
+				// exec-out streams raw PNG bytes: one adb call, nothing written on the device.
+				result, err := exec.Run([]string{adb, "-s", s, "exec-out", "screencap", "-p"}, exec.WithTimeout(20000))
 				if err != nil {
 					return err
 				}
-				if capResult.ReturnCode != 0 {
-					return cliErrors.NewCliError("screencap failed: %s", capResult.Stderr)
+				if result.ReturnCode != 0 || !strings.HasPrefix(result.Stdout, pngMagic) {
+					return cliErrors.NewCliError("screencap failed: %s", strings.TrimSpace(result.Stderr))
 				}
-
-				pullResult, err := exec.Run([]string{adb, "-s", s, "pull", devicePath, outPath}, exec.WithTimeout(15000))
-				if err != nil {
-					return err
+				if err := os.WriteFile(outPath, []byte(result.Stdout), 0o644); err != nil {
+					return cliErrors.NewCliError("Could not write %s: %s", outPath, err)
 				}
-				if pullResult.ReturnCode != 0 {
-					return cliErrors.NewCliError("pull failed: %s", pullResult.Stderr)
-				}
-
-				exec.Run([]string{adb, "-s", s, "shell", "rm", devicePath}, exec.WithTimeout(5000))
 
 				absPath, _ := filepath.Abs(outPath)
 				fmt.Printf("%s %s\n", color.New(color.Bold, color.FgGreen).Sprint("[ok] Screenshot saved:"), absPath)

@@ -6,7 +6,6 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
@@ -38,6 +37,18 @@ func NewAppCmd() *cobra.Command {
 		newGrantCmd(),
 		newRevokeCmd(),
 	)
+	for _, sub := range cmd.Commands() {
+		switch sub.Name() {
+		case "kill", "start", "restart", "clear", "clear-restart", "uninstall", "info":
+			sub.ValidArgsFunction = CompletePackages
+		case "grant", "revoke":
+			sub.ValidArgsFunction = completePermissionThenPackage
+		}
+		switch sub.Name() {
+		case "clear", "clear-restart", "uninstall":
+			sub.Flags().BoolP("yes", "y", false, "Skip the confirmation prompt")
+		}
+	}
 	return cmd
 }
 
@@ -94,7 +105,7 @@ func newInfoCmd() *cobra.Command {
 			if len(args) > 0 {
 				pkg = args[0]
 			}
-			resolvedPkg, err := ResolvePackage(serials[0], pkg, true)
+			pkgs, err := ResolvePackages(serials, pkg, true)
 			if err != nil {
 				return err
 			}
@@ -103,17 +114,17 @@ func newInfoCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				result, err := exec.Run([]string{adb, "-s", s, "shell", "dumpsys", "package", resolvedPkg}, exec.WithTimeout(15000))
+				result, err := exec.Run([]string{adb, "-s", s, "shell", "dumpsys", "package", pkgs[s]}, exec.WithTimeout(15000))
 				if err != nil {
 					return err
 				}
 				if result.ReturnCode != 0 {
-					return cliErrors.NewCliError("Failed to get info for %s: %s", resolvedPkg, result.Stderr)
+					return cliErrors.NewCliError("Failed to get info for %s: %s", pkgs[s], result.Stderr)
 				}
 				if !strings.Contains(result.Stdout, "versionName=") {
-					return cliErrors.NewCliError("Package '%s' not found on device.", resolvedPkg)
+					return cliErrors.NewCliError("Package '%s' not found on device.", pkgs[s])
 				}
-				printAppInfoBox(resolvedPkg, result.Stdout)
+				printAppInfoBox(pkgs[s], result.Stdout)
 				return nil
 			})
 		},
@@ -297,12 +308,12 @@ func newKillCmd() *cobra.Command {
 			if len(args) > 0 {
 				pkg = args[0]
 			}
-			resolvedPkg, err := ResolvePackage(serials[0], pkg, true)
+			pkgs, err := ResolvePackages(serials, pkg, true)
 			if err != nil {
 				return err
 			}
 			return device.ForEachDevice(serials, func(s string) error {
-				return AppKill(s, resolvedPkg)
+				return AppKill(s, pkgs[s])
 			})
 		},
 	}
@@ -325,12 +336,12 @@ func newStartCmd() *cobra.Command {
 			if len(args) > 0 {
 				pkg = args[0]
 			}
-			resolvedPkg, err := ResolvePackage(serials[0], pkg, false)
+			pkgs, err := ResolvePackages(serials, pkg, false)
 			if err != nil {
 				return err
 			}
 			return device.ForEachDevice(serials, func(s string) error {
-				return AppStart(s, resolvedPkg)
+				return AppStart(s, pkgs[s])
 			})
 		},
 	}
@@ -353,16 +364,15 @@ func newRestartCmd() *cobra.Command {
 			if len(args) > 0 {
 				pkg = args[0]
 			}
-			resolvedPkg, err := ResolvePackage(serials[0], pkg, true)
+			pkgs, err := ResolvePackages(serials, pkg, true)
 			if err != nil {
 				return err
 			}
 			return device.ForEachDevice(serials, func(s string) error {
-				if err := AppKill(s, resolvedPkg); err != nil {
+				if err := AppKill(s, pkgs[s]); err != nil {
 					return err
 				}
-				time.Sleep(500 * time.Millisecond)
-				return AppStart(s, resolvedPkg)
+				return AppStart(s, pkgs[s])
 			})
 		},
 	}
@@ -385,28 +395,27 @@ func newClearCmd() *cobra.Command {
 			if len(args) > 0 {
 				pkg = args[0]
 			}
-			resolvedPkg, err := ResolvePackage(serials[0], pkg, true)
+			pkgs, err := ResolvePackages(serials, pkg, true)
 			if err != nil {
 				return err
 			}
 
-			targetDesc := fmt.Sprintf("'%s'", resolvedPkg)
-			if len(serials) > 1 {
-				targetDesc = fmt.Sprintf("'%s' on %d device(s)", resolvedPkg, len(serials))
-			}
+			targetDesc := DescribeTargets(serials, pkgs, "on")
 			color.New(color.Bold, color.FgYellow).Printf("[!] This will clear all data for %s!\n", targetDesc)
 
-			confirmed, err := prompt.PromptConfirm("Are you sure?")
-			if err != nil {
-				return err
-			}
-			if !confirmed {
-				color.New(color.Faint).Println("Cancelled.")
-				return cliErrors.ErrUserCancelled
+			if yes, _ := cmd.Flags().GetBool("yes"); !yes {
+				confirmed, err := prompt.PromptConfirm("Are you sure?")
+				if err != nil {
+					return err
+				}
+				if !confirmed {
+					color.New(color.Faint).Println("Cancelled.")
+					return cliErrors.ErrUserCancelled
+				}
 			}
 
 			return device.ForEachDevice(serials, func(s string) error {
-				return AppClear(s, resolvedPkg)
+				return AppClear(s, pkgs[s])
 			})
 		},
 	}
@@ -429,32 +438,30 @@ func newClearRestartCmd() *cobra.Command {
 			if len(args) > 0 {
 				pkg = args[0]
 			}
-			resolvedPkg, err := ResolvePackage(serials[0], pkg, true)
+			pkgs, err := ResolvePackages(serials, pkg, true)
 			if err != nil {
 				return err
 			}
 
-			targetDesc := fmt.Sprintf("'%s'", resolvedPkg)
-			if len(serials) > 1 {
-				targetDesc = fmt.Sprintf("'%s' on %d device(s)", resolvedPkg, len(serials))
-			}
+			targetDesc := DescribeTargets(serials, pkgs, "on")
 			color.New(color.Bold, color.FgYellow).Printf("[!] This will clear all data for %s and restart!\n", targetDesc)
 
-			confirmed, err := prompt.PromptConfirm("Are you sure?")
-			if err != nil {
-				return err
-			}
-			if !confirmed {
-				color.New(color.Faint).Println("Cancelled.")
-				return cliErrors.ErrUserCancelled
+			if yes, _ := cmd.Flags().GetBool("yes"); !yes {
+				confirmed, err := prompt.PromptConfirm("Are you sure?")
+				if err != nil {
+					return err
+				}
+				if !confirmed {
+					color.New(color.Faint).Println("Cancelled.")
+					return cliErrors.ErrUserCancelled
+				}
 			}
 
 			return device.ForEachDevice(serials, func(s string) error {
-				if err := AppClear(s, resolvedPkg); err != nil {
+				if err := AppClear(s, pkgs[s]); err != nil {
 					return err
 				}
-				time.Sleep(500 * time.Millisecond)
-				return AppStart(s, resolvedPkg)
+				return AppStart(s, pkgs[s])
 			})
 		},
 	}
@@ -477,28 +484,27 @@ func newUninstallCmd() *cobra.Command {
 			if len(args) > 0 {
 				pkg = args[0]
 			}
-			resolvedPkg, err := ResolvePackage(serials[0], pkg, true)
+			pkgs, err := ResolvePackages(serials, pkg, true)
 			if err != nil {
 				return err
 			}
 
-			targetDesc := fmt.Sprintf("'%s'", resolvedPkg)
-			if len(serials) > 1 {
-				targetDesc = fmt.Sprintf("'%s' from %d device(s)", resolvedPkg, len(serials))
-			}
+			targetDesc := DescribeTargets(serials, pkgs, "from")
 			color.New(color.Bold, color.FgYellow).Printf("[!] This will uninstall %s!\n", targetDesc)
 
-			confirmed, err := prompt.PromptConfirm("Are you sure?")
-			if err != nil {
-				return err
-			}
-			if !confirmed {
-				color.New(color.Faint).Println("Cancelled.")
-				return cliErrors.ErrUserCancelled
+			if yes, _ := cmd.Flags().GetBool("yes"); !yes {
+				confirmed, err := prompt.PromptConfirm("Are you sure?")
+				if err != nil {
+					return err
+				}
+				if !confirmed {
+					color.New(color.Faint).Println("Cancelled.")
+					return cliErrors.ErrUserCancelled
+				}
 			}
 
 			return device.ForEachDevice(serials, func(s string) error {
-				return AppUninstall(s, resolvedPkg)
+				return AppUninstall(s, pkgs[s])
 			})
 		},
 	}
@@ -508,8 +514,8 @@ func newUninstallCmd() *cobra.Command {
 
 func newDeepLinkCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "deep-link <uri>",
-		Short: "Open a deep link URI on device(s)",
+		Use:     "deep-link <uri>",
+		Short:   "Open a deep link URI on device(s)",
 		Example: "  emu app deep-link https://example.com\n  emu app deep-link myapp://path/to/screen",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) < 1 {
@@ -575,7 +581,7 @@ func newGrantCmd() *cobra.Command {
 			if len(args) > 1 {
 				pkg = args[1]
 			}
-			resolvedPkg, err := ResolvePackage(serials[0], pkg, true)
+			pkgs, err := ResolvePackages(serials, pkg, true)
 			if err != nil {
 				return err
 			}
@@ -584,14 +590,14 @@ func newGrantCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				result, err := exec.Run([]string{adb, "-s", s, "shell", "pm", "grant", resolvedPkg, fullPermission}, exec.WithTimeout(10000))
+				result, err := exec.Run([]string{adb, "-s", s, "shell", "pm", "grant", pkgs[s], fullPermission}, exec.WithTimeout(10000))
 				if err != nil {
 					return err
 				}
 				if result.ReturnCode != 0 {
 					return cliErrors.NewCliError("Failed to grant %s: %s", fullPermission, extractAdbError(result.Stdout+result.Stderr))
 				}
-				fmt.Printf("%s %s → %s\n", color.New(color.Bold, color.FgGreen).Sprint("Granted:"), fullPermission, resolvedPkg)
+				fmt.Printf("%s %s → %s\n", color.New(color.Bold, color.FgGreen).Sprint("Granted:"), fullPermission, pkgs[s])
 				return nil
 			})
 		},
@@ -626,7 +632,7 @@ func newRevokeCmd() *cobra.Command {
 			if len(args) > 1 {
 				pkg = args[1]
 			}
-			resolvedPkg, err := ResolvePackage(serials[0], pkg, true)
+			pkgs, err := ResolvePackages(serials, pkg, true)
 			if err != nil {
 				return err
 			}
@@ -635,14 +641,14 @@ func newRevokeCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				result, err := exec.Run([]string{adb, "-s", s, "shell", "pm", "revoke", resolvedPkg, fullPermission}, exec.WithTimeout(10000))
+				result, err := exec.Run([]string{adb, "-s", s, "shell", "pm", "revoke", pkgs[s], fullPermission}, exec.WithTimeout(10000))
 				if err != nil {
 					return err
 				}
 				if result.ReturnCode != 0 {
 					return cliErrors.NewCliError("Failed to revoke %s: %s", fullPermission, extractAdbError(result.Stdout+result.Stderr))
 				}
-				fmt.Printf("%s %s → %s\n", color.New(color.Bold, color.FgYellow).Sprint("Revoked:"), fullPermission, resolvedPkg)
+				fmt.Printf("%s %s → %s\n", color.New(color.Bold, color.FgYellow).Sprint("Revoked:"), fullPermission, pkgs[s])
 				return nil
 			})
 		},

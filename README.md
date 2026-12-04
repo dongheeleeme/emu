@@ -20,7 +20,9 @@ Killed: com.example.myapp
 - **ANDROID_HOME auto-discovery** — Falls back to default paths when env var is not set
 - **Safety prompts** — Destructive commands like `wipe`, `clear`, `uninstall` require confirmation
 - **Color-coded log streaming** — Logcat output with per-level color highlighting
-- **Shell completions** — bash, zsh, and fish support
+- **Dynamic shell completions** — bash, zsh, fish and PowerShell; completes AVD names, serials and package names
+- **Waits for readiness** — `start`/`restart`/`cold`/`wipe` return once the emulator has finished booting; `stop` returns once it has shut down
+- **Script-friendly** — non-zero exit codes on any failure (including partial multi-device failures), `--yes` for confirmations, clean errors when there is no terminal
 
 ## Requirements
 
@@ -163,14 +165,14 @@ emu toggle <subcommand> [options]
 | Command          | Description                                    | Multi-select |
 | ---------------- | ---------------------------------------------- | :----------: |
 | `create`         | Create AVD via interactive wizard              |      —       |
-| `delete [NAME]`  | Delete AVD (auto-stops if running)             |     ✅       |
+| `delete [NAME…]` | Delete AVD (auto-stops if running; `-y` skips confirm) | ✅   |
 | `list`           | List all AVDs with running status              |      —       |
-| `start [NAME]`   | Start emulator(s)                              |     ✅       |
-| `stop [NAME]`    | Stop emulator(s)                               |     ✅       |
+| `start [NAME…]`  | Start emulator(s) and wait until booted (`--no-wait` to skip) | ✅ |
+| `stop [NAME\|SERIAL…]` | Stop emulator(s) and wait for shutdown   |     ✅       |
 | `stop --all`     | Stop all emulators                             |     ✅       |
-| `restart [NAME]` | Restart emulator(s) (stop → start)             |     ✅       |
-| `cold [NAME]`    | Cold boot (ignore snapshots)                   |     ✅       |
-| `wipe [NAME]`    | Wipe user data and start                       |     ✅       |
+| `restart [NAME\|SERIAL…]` | Restart emulator(s) (stop → start)       |     ✅       |
+| `cold [NAME…]`   | Cold boot (ignore snapshots)                   |     ✅       |
+| `wipe [NAME…]`   | Wipe user data and start (`-y` skips confirm)  |     ✅       |
 | `screenshot`     | Capture screenshot(s)                          |     ✅       |
 | `install <APK>`  | Install APK                                    |     ✅       |
 
@@ -204,6 +206,9 @@ Log output is color-coded by level.
 | `log [PKG] --level E`   | Filter by minimum level (V/D/I/W/E/F)     |
 | `log [PKG] --tag MyTag` | Filter by tag                              |
 | `log --crash`           | Dump last crash logs and exit              |
+| `log [PKG] --raw`       | Don't mask `Authorization`/token values (masked by default) |
+
+`log` follows the app across restarts (it re-attaches to the new process) and waits for the app if it isn't running yet.
 
 ## Quick Toggles
 
@@ -311,22 +316,25 @@ emu app grant camera
 emu app revoke location com.example.myapp
 
 # Install shell completions (zsh)
-emu completion zsh >> ~/.zshrc
+echo 'source <(emu completion zsh)' >> ~/.zshrc
 ```
 
 ## Shell Completions
 
-Supports bash, zsh, and fish shell completions.
+Completion is dynamic: AVD names, running emulator serials (`-s <TAB>`) and installed package names are looked up when you press `<TAB>`.
 
 ```bash
-# Bash
-emu completion bash >> ~/.bashrc
+# Bash (requires the bash-completion package)
+echo 'source <(emu completion bash)' >> ~/.bashrc
 
-# Zsh
-emu completion zsh >> ~/.zshrc
+# Zsh (after compinit)
+echo 'source <(emu completion zsh)' >> ~/.zshrc
 
 # Fish
 emu completion fish > ~/.config/fish/completions/emu.fish
+
+# PowerShell
+emu completion powershell | Out-String | Invoke-Expression
 ```
 
 ## Permission Shorthands
@@ -353,7 +361,26 @@ Common options available on most commands:
 
 ```
 --serial, -s    Target a specific emulator serial (skips prompt)
+--yes, -y       Skip the confirmation prompt (wipe, delete, app clear/clear-restart/uninstall)
+--no-wait       Don't wait for boot to finish (start, restart, cold, wipe)
 --help          Show help for a command
+```
+
+When there is no terminal (CI, pipes) and a choice or confirmation would be needed, `emu` fails immediately with an explanatory error instead of hanging.
+
+## Testing
+
+```bash
+make test        # unit tests + hermetic e2e tests (no emulator needed)
+make test-e2e    # only the e2e suite
+```
+
+The e2e suite (`e2e/`) builds the real `emu` binary and runs it against a stateful **fake Android SDK** (shell-script `adb`/`emulator`/`avdmanager`). It simulates slow boots, slow shutdowns, emulator crashes and failing devices, so critical paths (start/stop/restart waiting, exit codes, confirmations, foreground detection, log redaction, completion, doctor) are covered without hardware. It is skipped on Windows.
+
+To also smoke-test against a real emulator:
+
+```bash
+EMU_E2E_REAL=1 EMU_E2E_AVD=<avd name> make test-e2e-real
 ```
 
 ## Project Structure
@@ -365,13 +392,14 @@ Common options available on most commands:
 │   ├── create.go, delete.go, list.go, start.go, stop.go
 │   ├── restart.go, cold.go, wipe.go
 │   ├── screenshot.go, install.go, log.go, doctor.go
-│   ├── completion.go        ← Shell completion scripts
+│   ├── completion.go, complete.go ← Shell completion scripts + dynamic completers
 │   ├── app/
 │   │   ├── app.go           ← App subcommands
 │   │   ├── helpers.go       ← App management helpers
 │   │   └── permissions.go   ← Permission shorthand map
 │   └── toggle/
 │       └── toggle.go, layoutbounds.go
+├── e2e/                     ← End-to-end tests (real binary + fake SDK)
 └── internal/
     ├── errors/errors.go     ← CliError, UserCancelledError
     ├── types/types.go       ← Shared type definitions

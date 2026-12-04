@@ -142,3 +142,20 @@ func TestValidLevels(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactSecrets(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"OkHttp Authorization: Bearer eyJabc.def.ghi", "OkHttp Authorization: Bearer ***"},
+		{"authorization: basic dXNlcjpwYXNz", "authorization: basic ***"},
+		{`{"access_token":"abc123","x":1}`, `{"access_token":"***","x":1}`},
+		{"GET /x?api_key=SECRET&b=1", "GET /x?api_key=***&b=1"},
+		{"password=hunter2", "password=***"},
+		{"x-session=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln end", "x-session=*** end"},
+		{"nothing sensitive here", "nothing sensitive here"},
+	}
+	for _, tt := range tests {
+		if got := redactSecrets(tt.in); got != tt.want {
+			t.Errorf("redactSecrets(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}

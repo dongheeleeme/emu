@@ -2,8 +2,12 @@ package exec
 
 import (
 	goerrors "errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	cliErrors "github.com/stringdong/emu/internal/errors"
 )
@@ -111,5 +115,34 @@ func TestWithInheritStdio(t *testing.T) {
 	WithInheritStdio()(&opts)
 	if opts.Capture {
 		t.Error("expected Capture to be false")
+	}
+}
+
+func TestSpawnDetachedReportsEarlyExitAndLog(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	logPath := filepath.Join(t.TempDir(), "spawn.log")
+	done, err := SpawnDetached("sh", []string{"-c", "echo launch-failed >&2; exit 3"}, logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case exitErr := <-done:
+		if exitErr == nil {
+			t.Error("expected non-nil exit error for exit 3")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("process exit not reported")
+	}
+	data, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(data), "launch-failed") {
+		t.Errorf("stderr not captured in log: %q", data)
+	}
+}
+
+func TestSpawnDetachedMissingBinary(t *testing.T) {
+	if _, err := SpawnDetached("/definitely/not/a/binary", nil, ""); err == nil {
+		t.Error("expected error for missing binary")
 	}
 }

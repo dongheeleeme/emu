@@ -4,14 +4,13 @@ import (
 	"github.com/fatih/color"
 	"github.com/spf13/cobra"
 	"github.com/stringdong/emu/internal/device"
-	cliErrors "github.com/stringdong/emu/internal/errors"
 )
 
 func newStopCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "stop [name]",
-		Short: "Stop running emulator(s). Supports multi-select.",
-		Args:  cobra.MaximumNArgs(1),
+		Use:               "stop [name-or-serial...]",
+		Short:             "Stop running emulator(s) and wait for shutdown. Supports multi-select.",
+		ValidArgsFunction: completeRunningEmulators,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			running, err := device.GetRunningEmulators()
 			if err != nil {
@@ -23,41 +22,15 @@ func newStopCmd() *cobra.Command {
 			}
 
 			all, _ := cmd.Flags().GetBool("all")
-			var serials []string
-
-			if all {
-				for _, e := range running {
-					serials = append(serials, e.Serial)
-				}
-			} else if len(args) > 0 {
-				name := args[0]
-				for _, e := range running {
-					if e.AvdName == name || e.Serial == name {
-						serials = []string{e.Serial}
-						break
-					}
-				}
-				if serials == nil {
-					return cliErrors.NewCliError("No running emulator matching '%s'.", name)
-				}
-			} else {
-				serials, err = device.ResolveSerials("")
-				if err != nil {
-					return err
-				}
-			}
-
-			err = device.ForEachDevice(serials, func(serial string) error {
-				return device.StopEmulator(serial)
-			})
+			selected, err := device.ResolveRunning(args, all, "Stop which emulator(s)?")
 			if err != nil {
 				return err
 			}
-
-			if all || len(serials) > 1 {
-				color.New(color.Bold, color.FgGreen).Printf("[ok] %d emulator(s) stopped.\n", len(serials))
+			serials := make([]string, len(selected))
+			for i, e := range selected {
+				serials[i] = e.Serial
 			}
-			return nil
+			return device.ForEachDevice(serials, device.StopEmulator)
 		},
 	}
 	cmd.Flags().BoolP("all", "a", false, "Stop all running emulators")
